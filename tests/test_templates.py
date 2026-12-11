@@ -4,6 +4,7 @@ import unittest
 from pathlib import Path
 
 from tools.validate_output import validate
+import main
 
 ROOT = Path(__file__).resolve().parents[1]
 PACK = ROOT / 'output/prompt-template-pack'
@@ -68,12 +69,20 @@ class OutputTests(unittest.TestCase):
                 'commit', '-m', 'Initial test fixture')
             self.assertEqual(git('status', '--porcelain'), '')
             self.assertEqual(git('diff'), '')
+            self.assertEqual(main.collect(Path(folder), False), ('', ''))
             updated = ('def greet(name):\n    name = name.strip()\n    if not name:\n'
                        '        return "안녕하세요, 방문자님!"\n    return f"안녕하세요, {name}님!"\n')
             path.write_text(updated, encoding='utf-8')
             self.assertIn('greeting.py', git('status', '--porcelain'))
             diff = git('diff', '--', 'greeting.py')
             self.assertIn('+    name = name.strip()', diff)
+            self.assertEqual(main.collect(Path(folder), False)[1], diff)
+            preview = subprocess.run(
+                [__import__('sys').executable, str(ROOT / 'main.py'), 'pr', '--repo', folder, '--dry-run'],
+                check=True, capture_output=True, encoding='utf-8',
+                env={**__import__('os').environ, 'PYTHONIOENCODING': 'utf-8'})
+            self.assertIn('max_output_tokens', preview.stdout)
+            self.assertIn('API 호출 횟수: 0', preview.stderr)
             scope = {}
             exec(compile(updated, 'greeting.py', 'exec'), scope)
             for name, expected in [('', '방문자'), ('   ', '방문자'), (' 민수 ', '민수')]:
@@ -81,6 +90,7 @@ class OutputTests(unittest.TestCase):
             git('add', 'greeting.py')
             self.assertEqual(git('diff'), '')
             self.assertIn('name.strip()', git('diff', '--cached'))
+            self.assertIn('name.strip()', main.collect(Path(folder), True)[1])
 
 
 if __name__ == '__main__':

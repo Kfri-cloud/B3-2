@@ -14,8 +14,17 @@ def validate(text, mode):
         return errors + ['Missing output header or title']
     if not lines[1].strip() or len(lines[1]) > limit:
         errors.append(f'Title must be nonempty and at most {limit} characters')
+    if lines[1].startswith(('#', '---', '```', '- ')):
+        errors.append('Title must be plain text')
     if len(lines) > 2 and lines[2].strip():
         errors.append('Title must occupy exactly one line')
+    if mode == 'commit':
+        body = [line for line in lines[2:] if line.strip()]
+        if body and not all(line.startswith('- ') and line[2:].strip() for line in body):
+            errors.append('Commit body must contain nonempty bullets')
+        changes = [line for line in body if not line.startswith('- 범위 안내:')]
+        if body and not 1 <= len(changes) <= 2:
+            errors.append('Commit body must summarize 1 or 2 changes')
     if mode == 'pr':
         if '--- PR Body ---' not in lines:
             errors.append('Missing PR body marker')
