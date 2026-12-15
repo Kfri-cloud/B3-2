@@ -1,8 +1,79 @@
 ﻿# B3-2: Git 변경 설명 도우미
 
-Python CLI가 Git 변경을 수집하고 파일로 관리하는 프롬프트를 OpenAI Responses API에 전달해 커밋 메시지 또는 PR 초안을 출력합니다. 형식 실패 시 한 번만 재생성합니다. 실제 commit, push, PR 등록은 하지 않습니다.
+Python CLI가 Git 변경을 수집하고 파일로 관리하는 프롬프트를 OpenAI Responses API 또는 Anthropic Messages API에 전달해 커밋 메시지 또는 PR 초안을 출력합니다. 형식 실패 시 한 번만 재생성합니다. 실제 commit, push, PR 등록은 하지 않습니다.
 
-**검증 상태:** 로컬·모의 API 테스트 완료. 실제 API 키를 사용한 라이브 호출은 미검증입니다. 모델 접근 권한과 사용 가능 잔액은 본인 계정에서 확인해야 합니다.
+## PowerShell 실행 화면과 결과 해설
+
+[평가 18문항 답변과 실험 방법](docs/README.md) · [실행 원문](docs/evidence/runs.txt) · [출력 검사 코드](tools/validate_output.py)
+
+> 아래 화면과 코디세이·Anthropic 사용법은 로컬 확장 버전 기준이다. 이 문서 커밋에는 실행 코드 변경이 포함되지 않았다. `python main.py --help`에 `--provider`가 없다면 해당 버전에서는 아래 코디세이 명령을 사용할 수 없다.
+
+코디세이의 Claude Haiku 4.5(`claude-haiku-4`)로 실습했다. 같은 CLI를 복사한 별도 Git 프로젝트 루트에서 `greet.py` 한 줄만 바꿨다. 이름 앞뒤 공백을 지우고, 남은 글자가 없으면 이름으로 `Guest`를 쓰는 변경이다. 화면의 노란 줄은 실행 명령이고 하늘색 `Exit code`는 PowerShell에서 확인한 종료 코드다.
+
+### 1. 커밋 메시지는 어떻게 나오는가?
+
+![PowerShell에서 커밋 제목과 변경 요약 두 개가 출력된 결과](docs/evidence/message.png)
+
+`python main.py commit --provider codyssey`를 실행하면 `--- Commit Message ---` 아래에 제목과 본문이 나온다. 이 예시는 제목 34자, 변경 요약 2개다. API 요청 1회 후 종료 코드 0으로 끝났고 Git 기록은 바뀌지 않았다.
+
+### 2. PR 초안에서 무엇을 확인해야 하는가?
+
+![PowerShell에서 PR 제목과 Why, What, How to Test가 출력된 결과](docs/evidence/pull-request.png)
+
+`python main.py pr --provider codyssey --max-tokens 512`의 결과다. 제목은 22자이고 Why, What, How to Test에 상위 불릿이 각각 1개, 2개, 2개 있다. 배경을 입력하지 않아 Why에는 확인 요청이 나왔다. 테스트 방법은 제안이므로 통과 기록으로 인용하면 안 된다.
+
+### 3. 형식 검사를 통과하면 그대로 써도 되는가?
+
+![커밋과 PR 형식 검사 통과 및 실제 인사 함수의 반환값](docs/evidence/validation.png)
+
+두 초안 모두 형식 검사를 통과했다. 다만 PR의 What에는 빈 문자열이면 `Guest`를 반환한다고 적혀 있다. 실제로는 이름을 `Guest`로 바꾸고 **`Hello, Guest`를 반환한다.** 검토자는 이 차이를 고친 뒤 초안을 사용해야 한다.
+
+### 4. 키가 없거나 변경이 없으면 어떻게 되는가?
+
+![변경이 있지만 OpenAI 키가 없어 종료 코드 1로 중단된 화면](docs/evidence/missing-key.png)
+
+**키 누락** — OpenAI 키 두 종류를 테스트 프로세스에서만 제외했다. 변경이 있어도 인증 정보가 없으면 오류를 출력하고 종료 코드 1을 반환한다. 저장된 코디세이 키는 건드리지 않았다.
+
+![깨끗한 Git 상태와 변경 사항 없음 안내](docs/evidence/no-changes.png)
+
+**변경 없음** — `git status --short` 결과가 비어 있다. 생성할 내용이 없어 정상 종료한다. 두 경우 모두 API 호출은 0회다.
+
+### 5. 토큰 상한을 낮추면 어떻게 되는가?
+
+![토큰 상한 32로 두 번 실행했을 때 모두 응답 미완료로 종료된 화면](docs/evidence/limit.png)
+
+같은 PR 요청에서 상한 32는 두 번 모두 응답이 끝나지 않아 초안을 출력하지 못했다. 상한 512에서는 두 번 모두 위와 같은 393자 초안을 얻었다. **상한은 답변을 생성할 수 있는 최대 토큰 수**다. 글자 수를 지정하거나 더 긴 답변을 보장하지 않는다.
+
+### 코디세이 수업용 API 사용하기
+
+코디세이 콘솔에서 발급한 Anthropic 호환 키를 사용합니다. 아래 명령은 학교 서버 `https://copa.codyssey.kr/v1/messages`에 기본 모델 `claude-haiku-4`로 요청합니다. `--prompt`는 키를 화면에 표시하거나 저장하지 않습니다. 매번 직접 입력하거나 같은 PowerShell 세션의 `CODYSSEY_API_KEY`를 설정하고 `--prompt`를 생략할 수 있습니다.
+
+```powershell
+python tools/check_api.py --provider codyssey --save-key
+python main.py commit --provider codyssey --dry-run
+python main.py commit --provider codyssey
+```
+
+첫 명령은 짧은 연결 검사로 토큰을 사용합니다. 두 번째 명령은 전송할 내용을 로컬에서 보여 줍니다. 마지막 명령은 Git 변경을 학교 서버로 전송합니다. 학교 키는 `--provider codyssey`에서만 입력하세요.
+
+Windows에서 첫 명령은 인증에 성공한 키를 현재 계정의 자격 증명 관리자에 저장합니다. 새 터미널에서도 `--prompt` 없이 사용할 수 있습니다. 키를 교체할 때도 첫 명령을 사용하세요. 직접 입력한 키, `CODYSSEY_API_KEY` 환경변수, 저장된 키 순으로 우선합니다. 공용 계정에서는 저장 대신 `--prompt`를 사용하세요.
+
+저장한 키를 이 PC에서 지우려면 `python tools/check_api.py --provider codyssey --forget-key`를 실행하세요. 환경변수와 코디세이 콘솔에서 발급한 키는 그대로 유지됩니다.
+
+### 공식 Anthropic API 사용하기
+
+PowerShell에서 첫 줄을 실행하고 키를 입력한 뒤 나머지 명령을 같은 창에서 실행합니다. 연결 검사는 짧은 유료 요청 1회를 보내며 Git 변경은 포함하지 않습니다.
+
+```powershell
+$secretKey = Read-Host "Anthropic API key" -AsSecureString
+$env:ANTHROPIC_API_KEY = [System.Net.NetworkCredential]::new("", $secretKey).Password
+python tools/check_api.py --provider anthropic
+python main.py commit --provider anthropic --dry-run
+```
+
+전송 내용을 검토한 후 `--dry-run`을 빼면 Claude Haiku 4.5로 초안을 생성합니다. `pr`에도 같은 옵션을 사용합니다. 제공자를 생략하면 main.py는 OpenAI를 사용하고 검사 도구는 ANTHROPIC_API_KEY가 있으면 Anthropic을 우선합니다.
+
+**검증 범위** — 코디세이에서 실제 커밋·PR 초안 생성을 확인했습니다. OpenAI와 Anthropic 공식 서버의 성공 응답은 이번 실습에서 검증하지 않았습니다.
 
 ## 설치와 빠른 확인
 
