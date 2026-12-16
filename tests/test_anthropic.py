@@ -11,6 +11,16 @@ from tools import check_api
 
 
 class AnthropicTests(unittest.TestCase):
+    @patch('main.urllib.request.build_opener')
+    def test_token_cutoff_never_returns_partial_text(self, build):
+        opened = build.return_value.open
+        opened.return_value.__enter__.return_value.read.return_value = json.dumps({
+            'stop_reason': 'max_tokens', 'content': [{'type': 'text', 'text': 'partial draft'}]
+        }).encode()
+        with self.assertRaisesRegex(main.AppError, '--max-tokens'):
+            main.call_api({'messages': []}, 'fake-key', 5, provider='codyssey')
+        opened.assert_called_once()
+
     def test_temperature_is_only_request_difference(self):
         def build(value):
             args = main.parser().parse_args(['commit', '--provider', 'codyssey',

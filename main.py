@@ -1,4 +1,11 @@
-"""Git diff -> prompt files -> provider API -> validated draft."""
+"""Git 변경을 근거로 커밋 메시지와 PR 초안을 만든다.
+
+코디세이 claude-haiku-4 실험 기록 (docs/evidence, 같은 greet.py 변경, 조건별 2회)
+  commit --max-tokens 512: --temperature 0.1은 131자, 0.9는 fix: 접두사를 포함한 128자.
+  pr 기본 temperature: --max-tokens 32는 미완료, 512는 세 섹션을 갖춘 393자.
+글자 수는 줄바꿈을 포함한 초안 길이이며 토큰 수와 다르다. 조건별 관측값은
+실행할 때마다 달라질 수 있다. python tools/compare_runs.py로 저장된 결과를 확인한다.
+"""
 import argparse
 import getpass
 import warnings
@@ -113,6 +120,11 @@ def prepare_diff(diff, safe, max_files, max_lines):
 
 
 def build_payload(args, status, diff, partial, key):
+    """Git 상태와 범위로 누락된 변경을 구분하고, diff로 What의 근거를 제공한다.
+
+    diff만으로 추측하기 어려운 의도(Why)와 실제 검증 결과(How to Test)는
+    별도 입력으로 받는다. 미제공과 미실행을 구별해 테스트 통과를 지어내지 않게 한다.
+    """
     instructions = (TEMPLATES / 'instructions/common.md').read_text(encoding='utf-8')
     instructions += '\n\n' + (TEMPLATES / f'prompts/{args.mode}.md').read_text(encoding='utf-8')
     if args.mode == 'commit':
@@ -145,6 +157,9 @@ def build_payload(args, status, diff, partial, key):
     payload = make_request_body(args.provider, args.model, data, args.max_tokens)
     payload['instructions' if args.provider == 'openai' else 'system'] = instructions
     if args.temperature is not None:
+        # 낮은 temperature는 유력한 토큰에 확률을 집중한다. 높이면 무작위성과
+        # 표현의 창의성이 늘 수 있지만 문장 간 결합도와 용어 일관성이 약해질 수 있다.
+        # 0도 명시적인 설정이므로 제공자 기본값을 쓰는 None과 구분한다.
         payload['temperature'] = args.temperature
     return payload
 
@@ -171,6 +186,11 @@ def api_key(provider, prompt=False):
 
 
 def make_request_body(provider, model, text, limit):
+    """max_tokens는 출력 토큰 상한이다. 작으면 PR 끝의 테스트 절차가 잘릴 수 있다.
+
+    입력과 출력은 컨텍스트 한도를 공유한다. 긴 diff는 먼저 범위를 줄인다.
+    기본 1500은 PR 세 섹션을 위한 여유이며 값을 높여도 긴 답이 보장되지는 않는다.
+    """
     if provider in ('anthropic', 'codyssey'):
         default = 'claude-haiku-4' if provider == 'codyssey' else 'claude-haiku-4-5'
         return {'model': model or default, 'max_tokens': limit,
@@ -265,6 +285,8 @@ def call_api(payload, key, timeout, *, diagnostic=False, provider=None):
     except (ValueError, UnicodeError) as exc:
         raise AppError('API 응답을 JSON으로 읽을 수 없습니다.') from exc
     if anthropic:
+        if isinstance(data, dict) and data.get('stop_reason') == 'max_tokens':
+            raise AppError('출력 토큰 상한에서 응답이 잘렸습니다. --max-tokens를 늘려 다시 실행하세요.')
         if (not isinstance(data, dict) or data.get('stop_reason') != 'end_turn'
                 or not isinstance(data.get('content'), list)):
             raise AppError('Anthropic 응답이 완료되지 않았습니다. 토큰 한도를 확인하세요.')
@@ -292,21 +314,32 @@ def call_api(payload, key, timeout, *, diagnostic=False, provider=None):
 
 
 def parser():
-    p = argparse.ArgumentParser(description='Git 변경으로 커밋/PR 초안을 생성합니다. 원격 저장소를 수정하지 않습니다.')
+    p = argparse.ArgumentParser(
+        description='Git 변경으로 커밋/PR 초안을 생성합니다. 원격 저장소를 수정하지 않습니다.',
+        formatter_class=argparse.RawDescriptionHelpFormatter,
+        epilog=(
+            '같은 diff와 모델에서 옵션 하나만 바꾸면 코드 수정 없이 실험 조건을 재현할 수 있습니다.\n'
+            '  python main.py commit --provider codyssey --temperature 0.1 --max-tokens 512\n'
+            '  python main.py commit --provider codyssey --temperature 0.9 --max-tokens 512\n'
+            '  python main.py pr --provider codyssey --max-tokens 32\n'
+            '  python main.py pr --provider codyssey --max-tokens 512\n'
+            '저장된 결과 비교 (API 호출 없음)  python tools/compare_runs.py'))
     p.add_argument('mode', choices=['commit', 'pr'])
     p.add_argument('--repo', type=Path, default=Path.cwd())
     p.add_argument('--staged', action='store_true', help='git diff --cached 사용')
     p.add_argument('--provider', choices=PROVIDERS, default='openai')
     p.add_argument('--prompt', action='store_true', help='API 키를 숨김 입력합니다.')
     p.add_argument('--model')
-    p.add_argument('--temperature', type=float, default=None, help='생략 시 API 기본값 사용; 모델 지원 여부 확인')
-    p.add_argument('--max-tokens', type=int, default=1500)
+    p.add_argument('--temperature', type=float, default=None,
+                   help='낮으면 일관성, 높으면 표현 다양성이 커지는 경향이 있습니다. 생략 시 모델 기본값을 씁니다.')
+    p.add_argument('--max-tokens', type=int, default=1500,
+                   help='응답의 최대 토큰 수(기본 1500). 너무 작으면 PR 본문이 잘릴 수 있습니다.')
     p.add_argument('--timeout', type=int, default=60)
     p.add_argument('--safe-mode', action=argparse.BooleanOptionalAction, default=True)
     p.add_argument('--max-files', type=int, default=10)
     p.add_argument('--max-lines', type=int, default=200)
-    p.add_argument('--why', default='')
-    p.add_argument('--test-result', default='')
+    p.add_argument('--why', default='', help='diff만으로 알기 어려운 변경 이유를 Why에 전달합니다.')
+    p.add_argument('--test-result', default='', help='How to Test에 넣을 실제 결과 또는 미실행 여부를 전달합니다.')
     p.add_argument('--dry-run', action='store_true', help='API 호출 없이 전송할 JSON 확인')
     return p
 
@@ -347,6 +380,9 @@ def run(argv=None):
             raise AppError(f'{name} 환경변수가 설정되지 않았습니다.')
         field = 'instructions' if args.provider == 'openai' else 'system'
         original = payload[field]
+        # 후처리는 공백·불릿처럼 의미를 바꾸지 않는 부분만 제어해 추가 비용을 피한다.
+        # 정확도를 위해 긴 제목이나 세 번째 변경을 잘라내지 않고 원본과 오류로 재생성한다.
+        # 다시 검증하고 한 번만 재시도해 호출 비용과 대기 시간을 제한한다.
         for attempt in range(2):
             calls += 1
             result = call_api(payload, key, args.timeout, provider=args.provider)

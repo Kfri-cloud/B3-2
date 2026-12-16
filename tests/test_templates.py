@@ -4,6 +4,7 @@ import unittest
 from pathlib import Path
 
 from tools.validate_output import validate
+from tools.compare_runs import report
 import main
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -11,6 +12,11 @@ PACK = ROOT / 'output/prompt-template-pack'
 
 
 class OutputTests(unittest.TestCase):
+    def test_recorded_comparisons(self):
+        summary = report()
+        for result in ('131자', '128자', '393자', '미완료 (종료 1)'):
+            self.assertEqual(summary.count(result), 2)
+
     def setUp(self):
         self.commit = (PACK / 'examples/commit-example.md').read_text(encoding='utf-8')
         self.pr = (PACK / 'examples/pr-example.md').read_text(encoding='utf-8')

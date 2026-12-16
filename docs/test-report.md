@@ -2,7 +2,9 @@
 
 ## 최신 CLI 검증 결과
 
-2026-12-16에 Windows에서 `python -X utf8 -m unittest discover -s tests`를 실행해 **48개 테스트가 모두 통과**했다. PR 섹션 순서를 바꾸면 거절되는지, 코디세이 요청에서 temperature만 바뀌고 모델·입력·토큰 상한은 같은지도 검사했다. 자동 테스트의 응답은 모의 데이터다.
+2026-12-16에 Windows에서 `python -X utf8 -m unittest discover -s tests`를 실행해 **50개 테스트가 모두 통과**했다. PR 섹션 순서, temperature 이외의 요청 조건 고정, 토큰 상한으로 잘린 초안의 출력 차단, 저장 로그 8건의 비교 결과를 검사했다. API 통신 테스트에는 모의 응답을 썼다.
+
+`python tools/compare_runs.py`는 [저장된 결과를 다시 집계](evidence/comparison.png)한다. 기존 32토큰 실험에는 일반적인 미완료 오류만 남아 있어 종료 사유를 확정할 수 없다. 현재는 Anthropic 호환 응답에 `stop_reason=max_tokens`가 명시된 경우에만 토큰 상한으로 잘렸다고 안내한다.
 
 실제 코디세이 호출은 [커밋·PR 및 토큰 상한 로그](evidence/runs.txt)와 [temperature 비교 4회](evidence/temperature.txt)에 별도로 기록했다. [평가 문답과 재현 절차](README.md)에서 실험 조건을 확인할 수 있다.
 

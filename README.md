@@ -2,11 +2,34 @@
 
 Python CLI가 Git 변경을 수집하고 파일로 관리하는 프롬프트를 OpenAI Responses API 또는 Anthropic Messages API에 전달해 커밋 메시지 또는 PR 초안을 출력합니다. 형식 실패 시 한 번만 재생성합니다. 실제 commit, push, PR 등록은 하지 않습니다.
 
+## 실행 옵션을 바꾸면 초안이 어떻게 달라질까?
+
+**같은 변경으로 코디세이 Claude Haiku 4.5에 조건별로 두 번씩 요청했다.** 입력은 `greet.py`에 `name = name.strip() or "Guest"`를 추가한 한 줄이다. 아래 명령은 저장한 실행 로그 8건의 초안 길이를 다시 계산하고 완성된 초안의 형식을 검사한다. API 키와 네트워크 없이 실행할 수 있다.
+
+```powershell
+python tools/compare_runs.py
+```
+
+| 실험 | 변경 전 | 변경 후 | 실제 출력에서 확인한 차이 |
+|---|---|---|---|
+| 커밋 · 출력 상한 512 고정 | `--temperature 0.1` → 131자, 131자 | `--temperature 0.9` → 128자, 128자 | 제목에 `fix:`가 추가됐고 본문의 “greet 함수 로직 개선”이 “반환값 로직 개선”으로 바뀌었다. |
+| PR · temperature 생략 | `--max-tokens 32` → 두 번 모두 미완료 | `--max-tokens 512` → 393자, 393자 | 32에서는 초안을 출력하지 않고 종료했다. 512에서는 Why, What, How to Test와 테스트 제안까지 나왔다. |
+
+[커밋 비교 원문](docs/evidence/temperature.txt) · [PR 비교 원문](docs/evidence/runs.txt) · [같은 입력을 만드는 실습](docs/README.md) · [비교 코드](tools/compare_runs.py)
+
+![PowerShell에서 저장된 8건을 비교한 결과. 커밋은 131자와 128자, PR은 미완료와 393자](docs/evidence/comparison.png)
+
+### 설계에서 가장 중요했던 다섯 가지 판단
+
+1. **CLI 옵션과 재현성** — 모델과 diff를 고정하고 한 번에 한 옵션만 바꾸기 위해 값을 명령행으로 받는다. 코드 수정 없이 커밋 표현과 PR 완성 여부를 따로 실험하고 팀원이 같은 명령으로 조건을 재현할 수 있다.
+2. **temperature와 표현의 결합도** — 값을 낮추면 유력한 다음 토큰에 선택이 집중돼 용어를 일관되게 쓰기 쉽다. 높이면 무작위성이 커져 창의적인 표현이 나올 수 있지만 제목과 본문이 서로 다른 관점으로 변경을 설명할 수 있다. 이번 0.9 결과에서 제목은 입력 처리, 마지막 불릿은 반환값을 강조했다. 높은 값이 항상 더 다양한 결과를 만든다고 단정할 수는 없다.
+3. **max_tokens와 출력 잘림** — 입력과 출력이 모델의 컨텍스트 한도를 공유한다. 긴 diff가 입력 공간을 많이 쓰면 출력 상한을 늘려도 PR 끝부분이 잘리거나 요청이 거절될 수 있다. 먼저 관련 변경만 선택하고, 입력이 짧은데도 응답이 중단되면 출력 상한을 높인다.
+4. **프롬프트에 넣는 근거** — Git 상태와 범위는 빠진 파일을 식별하고 diff는 What의 실제 동작을 설명하는 데 쓴다. 변경 이유는 `--why`, 실행한 검증은 `--test-result`로 받는다. 코드만 보고 의도나 테스트 통과 여부를 추측하지 않도록 분리했다.
+5. **후처리와 재생성** — 불릿 기호는 로컬에서 정확히 제어할 수 있어 추가 호출 없이 고친다. 반면 73자 제목을 강제로 자르면 “제외” 같은 핵심 조건이 사라질 수 있다. 의미의 정확도를 지키기 위해 원본 diff와 오류를 보내 다시 요약하고 형식을 재검사한다. 비용과 대기 시간을 고려해 재생성은 한 번으로 제한한다.
+
 ## PowerShell 실행 화면과 결과 해설
 
 [평가 18문항 답변과 실험 방법](docs/README.md) · [실행 원문](docs/evidence/runs.txt) · [출력 검사 코드](tools/validate_output.py)
-
-**실행 근거** · [커밋 캡처](docs/evidence/message.png) · [PR 캡처](docs/evidence/pull-request.png) · [temperature 비교 로그 4회](docs/evidence/temperature.txt) · [토큰 상한 비교 로그](docs/evidence/runs.txt)
 
 코디세이의 Claude Haiku 4.5(`claude-haiku-4`)로 실습했다. 같은 CLI를 복사한 별도 Git 프로젝트 루트에서 `greet.py` 한 줄만 바꿨다. 이름 앞뒤 공백을 지우고, 남은 글자가 없으면 이름으로 `Guest`를 쓰는 변경이다. 화면의 노란 줄은 실행 명령이고 하늘색 `Exit code`는 PowerShell에서 확인한 종료 코드다.
 
@@ -46,17 +69,15 @@ Python CLI가 Git 변경을 수집하고 파일로 관리하는 프롬프트를 
 
 ## 파라미터 비교 실험과 설계 근거
 
-### 왜 temperature와 max_tokens를 CLI 옵션으로 만들었는가?
+### 두 옵션의 비교 실험을 어떻게 반복하는가?
 
-코드를 수정하면 실험 조건과 프로그램 변경이 섞인다. CLI 옵션을 사용하면 **같은 모델, diff, 프롬프트에서 한 변수만 변경**할 수 있다. 팀원도 명령과 입력을 공유해 같은 조건을 재현할 수 있다. 커밋 제목의 표현을 비교할 때는 `--temperature`를, PR의 마지막 섹션까지 완성되는지 확인할 때는 `--max-tokens`를 바꾼다. 재현 대상은 실행 조건이며 생성 문구는 달라질 수 있다.
-
-### temperature 0.1과 0.9에서 무엇이 달라졌는가?
-
-2026-12-16에 [같은 한 줄 변경](docs/README.md)을 코디세이 `claude-haiku-4`에 보냈다. 출력 상한은 512로 고정했다. 아래 두 명령을 각각 두 번 실행했다. 키를 저장하지 않았다면 각 명령 끝에 `--prompt`를 붙인다.
+커밋은 출력 상한을 512로 고정했고 PR은 temperature를 생략했다. 아래 네 명령은 [같은 한 줄 변경](docs/README.md)을 코디세이 `claude-haiku-4`에 실제로 전송한다. 각 명령을 두 번 실행해 비교한다. 키를 저장하지 않았다면 각 명령 끝에 `--prompt`를 붙인다.
 
 ```powershell
 python main.py commit --provider codyssey --temperature 0.1 --max-tokens 512
 python main.py commit --provider codyssey --temperature 0.9 --max-tokens 512
+python main.py pr --provider codyssey --max-tokens 32
+python main.py pr --provider codyssey --max-tokens 512
 ```
 
 | temperature | 1차 초안 | 2차 초안 | 실제 제목 | 두 번째 불릿 |
@@ -70,7 +91,7 @@ python main.py commit --provider codyssey --temperature 0.9 --max-tokens 512
 
 ![PowerShell에서 temperature 0.9를 두 번 실행한 결과](docs/evidence/temperature-0.9.png)
 
-**무작위성과 일관성** — temperature가 낮으면 다음 토큰을 고를 때 확률이 높은 후보에 선택이 집중된다. 높이면 덜 흔한 후보도 선택될 가능성이 커져 표현의 다양성과 창의성이 늘 수 있고, 문장 간 연결이나 용어의 일관성이 약해질 수 있다. 예를 들어 변경 요약에는 낮은 값으로 시작하고 제목 후보를 탐색할 때 값을 높여 본다. 사실 정확도와 섹션 간 논리적 연결은 diff와 대조해 판단한다.
+**주의점** — 모델마다 지원하는 temperature 범위가 다르다. 옵션을 생략하면 요청에도 이 필드를 넣지 않는다. 0으로 지정해도 동일한 문구가 보장되지는 않는다. 결과의 사실 정확도는 원본 diff와 대조한다.
 
 ### max_tokens와 컨텍스트 한도는 어떻게 다른가?
 
