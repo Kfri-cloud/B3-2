@@ -6,7 +6,7 @@ Python CLI가 Git 변경을 수집하고 파일로 관리하는 프롬프트를 
 
 [평가 18문항 답변과 실험 방법](docs/README.md) · [실행 원문](docs/evidence/runs.txt) · [출력 검사 코드](tools/validate_output.py)
 
-> 아래 화면과 코디세이·Anthropic 사용법은 로컬 확장 버전 기준이다. 이 문서 커밋에는 실행 코드 변경이 포함되지 않았다. `python main.py --help`에 `--provider`가 없다면 해당 버전에서는 아래 코디세이 명령을 사용할 수 없다.
+**실행 근거** · [커밋 캡처](docs/evidence/message.png) · [PR 캡처](docs/evidence/pull-request.png) · [temperature 비교 로그 4회](docs/evidence/temperature.txt) · [토큰 상한 비교 로그](docs/evidence/runs.txt)
 
 코디세이의 Claude Haiku 4.5(`claude-haiku-4`)로 실습했다. 같은 CLI를 복사한 별도 Git 프로젝트 루트에서 `greet.py` 한 줄만 바꿨다. 이름 앞뒤 공백을 지우고, 남은 글자가 없으면 이름으로 `Guest`를 쓰는 변경이다. 화면의 노란 줄은 실행 명령이고 하늘색 `Exit code`는 PowerShell에서 확인한 종료 코드다.
 
@@ -44,7 +44,52 @@ Python CLI가 Git 변경을 수집하고 파일로 관리하는 프롬프트를 
 
 같은 PR 요청에서 상한 32는 두 번 모두 응답이 끝나지 않아 초안을 출력하지 못했다. 상한 512에서는 두 번 모두 위와 같은 393자 초안을 얻었다. **상한은 답변을 생성할 수 있는 최대 토큰 수**다. 글자 수를 지정하거나 더 긴 답변을 보장하지 않는다.
 
-### 코디세이 수업용 API 사용하기
+## 파라미터 비교 실험과 설계 근거
+
+### 왜 temperature와 max_tokens를 CLI 옵션으로 만들었는가?
+
+코드를 수정하면 실험 조건과 프로그램 변경이 섞인다. CLI 옵션을 사용하면 **같은 모델, diff, 프롬프트에서 한 변수만 변경**할 수 있다. 팀원도 명령과 입력을 공유해 같은 조건을 재현할 수 있다. 커밋 제목의 표현을 비교할 때는 `--temperature`를, PR의 마지막 섹션까지 완성되는지 확인할 때는 `--max-tokens`를 바꾼다. 재현 대상은 실행 조건이며 생성 문구는 달라질 수 있다.
+
+### temperature 0.1과 0.9에서 무엇이 달라졌는가?
+
+2026-12-16에 [같은 한 줄 변경](docs/README.md)을 코디세이 `claude-haiku-4`에 보냈다. 출력 상한은 512로 고정했다. 아래 두 명령을 각각 두 번 실행했다. 키를 저장하지 않았다면 각 명령 끝에 `--prompt`를 붙인다.
+
+```powershell
+python main.py commit --provider codyssey --temperature 0.1 --max-tokens 512
+python main.py commit --provider codyssey --temperature 0.9 --max-tokens 512
+```
+
+| temperature | 1차 초안 | 2차 초안 | 실제 제목 | 두 번째 불릿 |
+|---|---:|---:|---|---|
+| 0.1 | 131자 | 131자 | greet 함수에서 입력값 공백 제거 및 기본값 처리 | greet.py의 greet 함수 로직 개선 |
+| 0.9 | 128자 | 128자 | fix: greet 함수에서 입력값 공백 제거 및 기본값 처리 | greet.py의 반환값 로직 개선 |
+
+초안 길이는 헤더부터 마지막 불릿까지 내부 줄바꿈을 LF 한 글자로 계산했다. 명령, 로그, 마지막 줄바꿈은 제외했다. 네 번 모두 요청 1회로 형식 검사를 통과했다. 0.9의 제목은 접두사로 5자 길어졌지만 본문이 짧아져 전체는 3자 줄었다. 각 조건 안에서는 두 결과가 같았다. 이 표본만으로 높은 값이 항상 더 다양하거나 짧다고 결론 내릴 수 없다.
+
+![PowerShell에서 temperature 0.1을 두 번 실행한 결과](docs/evidence/temperature-0.1.png)
+
+![PowerShell에서 temperature 0.9를 두 번 실행한 결과](docs/evidence/temperature-0.9.png)
+
+**무작위성과 일관성** — temperature가 낮으면 다음 토큰을 고를 때 확률이 높은 후보에 선택이 집중된다. 높이면 덜 흔한 후보도 선택될 가능성이 커져 표현의 다양성과 창의성이 늘 수 있고, 문장 간 연결이나 용어의 일관성이 약해질 수 있다. 예를 들어 변경 요약에는 낮은 값으로 시작하고 제목 후보를 탐색할 때 값을 높여 본다. 사실 정확도와 섹션 간 논리적 연결은 diff와 대조해 판단한다.
+
+### max_tokens와 컨텍스트 한도는 어떻게 다른가?
+
+`--max-tokens`는 한 요청의 **출력 예산**이다. 모델의 컨텍스트 한도에는 시스템 지침, Git 상태, diff, 배경과 테스트 정보 등 입력과 생성 출력이 함께 들어간다. 예를 들어 한도가 8,000토큰이고 입력이 7,000토큰이면 단순 계산으로 출력에 남는 공간은 1,000토큰이다. 이때 1,500을 요청하면 제공자에 따라 요청이 거절되거나 출력이 중간에 끝날 수 있다. 예시 숫자는 실습 모델의 사양이 아니다.
+
+기본값 1,500은 PR의 세 섹션과 테스트 설명에 여유를 둔 시작값이다. 32에서 멈추고 512에서 완성된 이번 PR처럼 입력이 짧으면 상한을 늘려 본다. diff가 길면 먼저 `--staged`로 관련 변경만 고르고 `--max-lines`로 입력을 줄인다. 입력이 잘리면 변경 근거가 빠지고, 출력이 잘리면 How to Test 같은 마지막 섹션이 빠질 수 있다. [Anthropic의 컨텍스트 설명](https://platform.claude.com/docs/en/build-with-claude/context-windows)
+
+### 언제 후처리하고 언제 재생성하는가?
+
+| 상황 | 처리 | 선택 이유 |
+|---|---|---|
+| 커밋의 코드 펜스, 불릿 기호, 빈 줄 | `format_commit()`에서 정리 | 의미를 유지하며 결과를 일정하게 제어할 수 있다. 추가 호출 비용과 대기 시간이 없다. |
+| 커밋 제목 73자, 변경 요약 3개, PR 섹션 순서 오류 | `validate()`의 오류를 지침에 추가해 한 번 재생성 | 제목 끝을 자르거나 세 번째 변경을 버리면 중요한 조건이 사라진다. 원래 diff를 바탕으로 다시 요약하게 하고 같은 검사기를 통과해야 출력한다. |
+| 재생성도 실패 | 오류와 호출 횟수를 남기고 종료 | 비용과 지연을 최대 2회 요청으로 제한한다. 사실 정확성은 사람이 확인한다. |
+| 인증 실패, 네트워크 오류, 미완료 응답 | 재생성 없이 종료 | 형식 지침을 바꿔도 해결되지 않으므로 키, 연결 또는 토큰 예산을 먼저 확인한다. |
+
+**코드의 책임 분리** — `collect()`는 Git 범위를 읽고 `call_api()`는 인증과 HTTP 응답을 처리한다. 제공자 주소가 바뀌어도 Git 수집을 고칠 필요가 없고, 모의 응답으로 재시도 동작을 테스트할 수 있다. `build_payload()`는 프롬프트에 생성 규칙과 근거를 넣는다. 출력 표기를 정리한 뒤 [검사기](tools/validate_output.py)가 실제 길이와 구조를 독립적으로 판정한다.
+
+## 코디세이 수업용 API 사용하기
 
 코디세이 콘솔에서 발급한 Anthropic 호환 키를 사용합니다. 아래 명령은 학교 서버 `https://copa.codyssey.kr/v1/messages`에 기본 모델 `claude-haiku-4`로 요청합니다. `--prompt`는 키를 화면에 표시하거나 저장하지 않습니다. 매번 직접 입력하거나 같은 PowerShell 세션의 `CODYSSEY_API_KEY`를 설정하고 `--prompt`를 생략할 수 있습니다.
 
@@ -60,7 +105,19 @@ Windows에서 첫 명령은 인증에 성공한 키를 현재 계정의 자격 �
 
 저장한 키를 이 PC에서 지우려면 `python tools/check_api.py --provider codyssey --forget-key`를 실행하세요. 환경변수와 코디세이 콘솔에서 발급한 키는 그대로 유지됩니다.
 
-### 공식 Anthropic API 사용하기
+저장하지 않고 현재 PowerShell 세션에서만 사용하려면 다음과 같이 설정한다.
+
+```powershell
+$key = Read-Host "Codyssey API key" -AsSecureString
+$env:CODYSSEY_API_KEY = [System.Net.NetworkCredential]::new("", $key).Password
+Remove-Variable key
+python main.py commit --provider codyssey
+$LASTEXITCODE
+```
+
+변경이 없으면 `변경 사항이 없습니다. 초안을 생성하지 않습니다.`와 함께 0이 출력된다. 변경이 있고 키를 찾지 못하면 1이다.
+
+## 공식 Anthropic API 사용하기
 
 PowerShell에서 첫 줄을 실행하고 키를 입력한 뒤 나머지 명령을 같은 창에서 실행합니다. 연결 검사는 짧은 유료 요청 1회를 보내며 Git 변경은 포함하지 않습니다.
 
@@ -120,9 +177,10 @@ python main.py pr --why "변경 이유" --test-result "실행한 명령과 실�
 | `commit` / `pr` | 생성할 초안 종류 |
 | `--repo` | 현재 폴더; Git 루트 경로 |
 | `--staged` | 미지정 시 unstaged diff, 지정 시 staged diff |
-| `--model` | `gpt-4.1-mini` |
+| `--provider` | 기본 `openai`, 선택 `anthropic` 또는 `codyssey` |
+| `--model` | OpenAI `gpt-4.1-mini`, Anthropic `claude-haiku-4-5`, 코디세이 `claude-haiku-4` |
 | `--temperature` | 기본 생략. 지원 모델에서만 0~2 값 지정 |
-| `--max-tokens` | 1500; API의 max_output_tokens로 전달 |
+| `--max-tokens` | 기본 1500. OpenAI에는 `max_output_tokens`, Anthropic과 코디세이에는 `max_tokens`로 전달 |
 | `--timeout` | 요청당 60초 |
 | `--safe-mode` / `--no-safe-mode` | 안전 모드 기본 ON |
 | `--max-files` / `--max-lines` | 안전 모드에서 최대 10개 파일 / 200줄 |
@@ -132,28 +190,50 @@ python main.py pr --why "변경 이유" --test-result "실행한 명령과 실�
 
 `git add` 후에는 `--staged`를 붙이세요. unstaged와 staged를 합치거나 이전 커밋 전체를 PR 범위로 수집하지 않습니다. 미추적 파일 내용도 자동으로 읽지 않습니다. PR 초안은 선택한 diff 범위만 설명합니다.
 
-## 출력 예시
+## 실제 커밋·PR 출력과 형식 검사
 
-가상의 변경에 대한 예시이며 라이브 API 실행 결과가 아닙니다.
+[PowerShell 실행 원문](docs/evidence/runs.txt)에서 초안 부분을 발췌했다. 진단 로그는 stderr, 초안은 stdout에 출력된다.
 
 ```text
 --- Commit Message ---
-fix: 빈 이름에 기본 인사말 적용
+fix: greet 함수에서 입력값 공백 제거 및 기본값 처리
 
-- greeting.py에서 이름 앞뒤의 공백을 제거
-- 이름이 비어 있으면 방문자 호칭의 인사말 반환
+- name 입력값의 앞뒤 공백을 제거하고 빈 문자열일 경우 "Guest"로 대체
+- greet.py에 유효성 검사 로직 추가
 ```
 
-PR 출력은 [예시 파일](output/prompt-template-pack/examples/pr-example.md)을 참고하세요. 로그는 stderr, 초안은 stdout으로 분리됩니다. 사용 전 원본 diff와 대조하세요.
+```text
+--- PR Title ---
+greet 함수에 입력값 정제 로직 추가
+
+--- PR Body ---
+## Why
+- 확인 필요: 변경 배경이 제공되지 않았습니다.
+
+## What
+- `greet()` 함수의 name 매개변수에 `.strip()` 처리 추가
+- 빈 문자열 입력 시 기본값 "Guest" 반환하도록 변경
+
+## How to Test
+- 미실행: 테스트 결과가 제공되지 않았습니다.
+- 제안(미실행): 다음 케이스로 검증 필요
+  - `greet("  Alice  ")` → "Hello, Alice" 확인
+  - `greet("")` 또는 `greet("   ")` → "Hello, Guest" 확인
+  - `greet("Bob")` → "Hello, Bob" 확인 (기존 동작 유지)
+```
+
+**경계값 예시** — 공백과 접두사를 포함해 커밋 제목은 72자까지 통과하고 73자부터 실패한다. PR 제목은 80자까지 통과하고 81자부터 실패한다. 커밋 본문이 있으면 변경 요약 불릿 1~2개를 허용한다. 범위 안내는 별도로 센다. PR에 각 불릿이 있어도 `What → Why → How to Test` 순서는 `Incorrect section order`로 실패한다. 올바른 순서는 `Why → What → How to Test`다. [경계값과 순서 테스트](tests/test_templates.py)
+
+**제출 전 확인** — diff가 뒷받침하는 동작인지, 변경 이유가 작성자의 의도와 맞는지, 테스트 제안을 통과 기록처럼 쓰지 않았는지 살핀다. 예를 들어 위 초안의 “미실행”은 “실행 여부 미확인”으로 고치는 게 정확하다. 입력하지 않은 배경이나 특정 팀원의 책임을 추측한 문장도 뺀다.
 
 ## 안전·비용 정책
 
-- 키는 환경변수로만 받으며 인증 헤더 외 입력에서 실제 키 값은 항상 제거합니다.
+- 키는 환경변수, 숨김 입력, 코디세이용 Windows 자격 증명 관리자에서 읽습니다. 프롬프트는 근거를 diff·배경·테스트 정보로 제한합니다. 전송 전 마스킹은 CLI가 담당하고 사용자는 `--dry-run`으로 삭제 줄과 파일명에 키나 개인정보가 남지 않았는지 확인합니다.
 - 안전 모드는 .env, 개인 키 파일 등 일부 파일의 diff를 제외합니다. 파일명은 status에 남을 수 있습니다.
 - 알려진 토큰 패턴, 이메일, password/token/secret 등의 할당값을 마스킹합니다. 모든 비밀정보를 탐지하지는 못하므로 dry-run도 검토하세요.
 - 최대 10개 파일·200줄·40,000자 diff로 제한합니다. 제한되면 일부 범위임을 프롬프트와 결과에 표시합니다. 아주 큰 Git diff 자체의 수집량까지 제한하는 스트리밍 구현은 아닙니다.
 - 기본 1회 요청, 형식 오류일 때만 추가 1회입니다. 네트워크·인증·응답 완료 실패는 자동 재시도하지 않습니다. 호출 횟수를 로그에 출력합니다.
-- `store: false`를 전송합니다. 이것이 제공자의 모든 데이터 처리 정책을 없애는 뜻은 아닙니다.
+- OpenAI Responses 요청에만 `store: false`를 전송합니다. 데이터 처리는 제공자별 정책을 확인하세요.
 - temperature 미지원 모델에서는 해당 옵션을 빼세요. 토큰 수는 글자 수와 다릅니다.
 - 형식 검사는 자동화했지만 사실 정확성과 모든 보안 규칙은 사람이 확인해야 합니다.
 
@@ -163,10 +243,14 @@ PR 출력은 [예시 파일](output/prompt-template-pack/examples/pr-example.md)
 |---|---|
 | 변경 없음 | 작은 변경 후 다시 실행 |
 | 선택 범위에 diff 없음 | staged는 --staged; 새 파일은 검토 후 해당 파일만 git add |
-| 환경변수 없음 / HTTP 401 | 현재 터미널의 키 설정 |
-| HTTP 400 / 404 | 모델 이름과 지원 옵션 |
-| HTTP 403 / 429 | 접근 권한·사용 한도·잔액 |
-| 네트워크·시간 초과 | 연결·프록시·timeout |
+| 키 누락 | 선택한 제공자의 키 설정 또는 `--prompt` 사용. 호출 0회 |
+| HTTP 400 | 요청 형식과 지원 파라미터 확인. temperature 생략 후 비교 |
+| HTTP 401 | 키가 만료·폐기됐는지, 제공자가 맞는지 확인 |
+| HTTP 402 / 403 | 각각 결제·잔여량과 모델 접근 권한 확인 |
+| HTTP 404 | 모델 ID와 요청 주소 확인 |
+| HTTP 429 | 호출 한도 확인 후 잠시 기다렸다가 실행 |
+| 네트워크·시간 초과 | 연결과 프록시를 확인하고 지연이 길면 `--timeout` 조정 |
+| JSON 해석 실패 | 예상한 API 응답인지 확인하고 키나 원문을 공개하지 않기 |
 | 불완전한 응답 | 토큰 한도 또는 제공자 상태 |
 | 두 번 모두 형식 실패 | 템플릿·입력·토큰 한도 |
 

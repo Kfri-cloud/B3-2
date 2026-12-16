@@ -1,7 +1,6 @@
 import contextlib
 import io
 import json
-import os
 from pathlib import Path
 import unittest
 from unittest.mock import patch
@@ -16,7 +15,7 @@ DIFF = 'diff --git a/app.py b/app.py\n--- a/app.py\n+++ b/app.py\n@@ -1 +1 @@\n-
 class CliTests(unittest.TestCase):
     def invoke(self, args=(), status=' M app.py\n', diff=DIFF, responses=None, key='test-only-key'):
         out, err = io.StringIO(), io.StringIO()
-        with patch.dict(os.environ, {'OPENAI_API_KEY': key, 'AI_API_KEY': ''}), \
+        with patch('main.os.getenv', side_effect={'OPENAI_API_KEY': key, 'AI_API_KEY': ''}.get), \
              patch('main.collect', return_value=(status, diff)), \
              patch('main.call_api', side_effect=responses) as api, \
              contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
@@ -61,6 +60,28 @@ class CliTests(unittest.TestCase):
             self.assertEqual(out.strip(), text.strip())
             self.assertIn('API 호출 횟수: 1', err)
             self.assertEqual(api.call_count, 1)
+
+    def test_commit_format_and_partial_notice(self):
+        reply = '```text\n--- Commit Message ---\n\nfeat: 모델 추가\n* 학교 API 지원\n```'
+        code, out, _, api = self.invoke(['commit', '--max-lines', '3'], responses=[reply])
+        self.assertEqual(code, 0)
+        self.assertEqual(api.call_count, 1)
+        self.assertEqual(out, '--- Commit Message ---\nfeat: 모델 추가\n\n- 학교 API 지원\n'
+                         + main.SCOPE_NOTICE + '\n')
+
+    def test_conventional_commit_without_header(self):
+        code, out, _, api = self.invoke(['commit'], responses=['fix: 오류 수정\n• 검사 추가'])
+        self.assertEqual(code, 0)
+        self.assertEqual(out, '--- Commit Message ---\nfix: 오류 수정\n\n- 검사 추가\n')
+        self.assertEqual(api.call_count, 1)
+
+    def test_invalid_commit_is_not_truncated_or_logged(self):
+        reply = 'feat: 모델 추가\n- private draft\n- 변경 2\n- 변경 3'
+        code, out, err, api = self.invoke(['commit'], responses=[reply, reply])
+        self.assertEqual((code, out, api.call_count), (1, '', 2))
+        self.assertIn('2차 검증 오류', err)
+        self.assertIn('1 or 2 changes', err)
+        self.assertNotIn('private draft', err)
 
     def test_retry_once_then_success(self):
         valid = (PACK / 'examples/commit-example.md').read_text(encoding='utf-8')

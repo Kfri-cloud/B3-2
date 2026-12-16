@@ -2,7 +2,7 @@
 
 [실행 화면 전체 보기](../README.md) · [실험 원문](evidence/runs.txt) · [형식 검사기](../tools/validate_output.py)
 
-**실습 조건** — Windows PowerShell에서 코디세이 지원 로컬 버전의 CLI와 템플릿을 별도 Git 저장소에 복사했다. 프로젝트 루트에서 아래 변경 한 줄로 실험했다. 코디세이 모델 ID는 `claude-haiku-4`이고 temperature는 생략했다. 화면은 같은 조건에서 다시 실행해 캡처했다. `Exit code`는 PowerShell에서 확인한 프로세스 종료 코드다.
+**실습 조건** — Windows PowerShell에서 CLI와 템플릿을 별도 Git 저장소에 복사했다. 프로젝트 루트에서 아래 변경 한 줄로 실험했다. 코디세이 모델 ID는 `claude-haiku-4`이고 temperature는 비교 실험에서만 지정했다. `Exit code`는 PowerShell에서 확인한 프로세스 종료 코드다.
 
 ```diff
  def greet(name):
@@ -19,16 +19,38 @@
 | 3. 키가 없으면 오류로 종료하는가? | 예. 변경을 남겨 둔 채 자식 프로세스에서만 `OPENAI_API_KEY`와 `AI_API_KEY`를 제외하고 OpenAI를 선택했다. 키 누락 오류, 호출 0회, 종료 1을 확인했다. | [오류 화면](evidence/missing-key.png) |
 | 4. Git 변경이 없으면 안내하는가? | 예. 추적·미추적 변경이 모두 없으면 “변경 사항이 없습니다. 초안을 생성하지 않습니다.”가 나온다. 호출 0회, 종료 0이다. | [정상 종료 화면](evidence/no-changes.png) |
 | 5. PR의 세 섹션에 불릿이 있는가? | 예. Why 1개, What 2개, How to Test 2개다. 들여쓴 테스트 예시 3개는 상위 불릿 수에서 제외했다. | [본문 확인](evidence/pull-request.png) |
-| 6. 옵션 변경에 따른 차이가 반복되는가? | 예. 상한 32에서 두 번 모두 미완료, 512에서 두 번 모두 완료했다. 완성된 초안끼리의 상세도 차이는 측정하지 않았다. | [32 실험](evidence/limit.png) · [512 실험](evidence/pull-request.png) |
+| 6. 옵션 변경에 따른 차이가 반복되는가? | 커밋은 temperature 0.1에서 131자, 0.9에서 128자로 각각 두 번 재현했다. PR은 상한 32에서 두 번 모두 미완료, 512에서 두 번 모두 완료했다. | [temperature 로그](evidence/temperature.txt) · [32 실험](evidence/limit.png) · [512 실험](evidence/pull-request.png) |
 | 7. 길이와 형식 규칙에 맞는가? | 예. 커밋 제목 34자(최대 72자), PR 제목 22자(최대 80자)다. 제목이 한 줄이고 본문 앞에 빈 줄이 있다. 커밋 요약은 1~2개, PR 섹션은 지정된 순서로 각 1개 이상이라는 조건을 충족했다. | [검사 결과](evidence/validation.png) |
 
 ### 6번 실험을 다시 해 보기
 
+프로젝트 루트에서 실행한다. 임시 폴더에 별도 Git 저장소를 만들고 인사 함수의 원본을 그곳에만 커밋한다. 코디세이 키를 저장하지 않았다면 각 생성 명령에 `--prompt`를 추가한다. 호출할 때마다 수업용 토큰을 사용한다.
+
+```powershell
+$demo = Join-Path $env:TEMP ([guid]::NewGuid().ToString())
+git init -q $demo
+$file = Join-Path $demo greet.py
+@('def greet(name):', '    return "Hello, " + name') | Set-Content $file -Encoding ascii
+git -C $demo add greet.py
+git -C $demo -c user.name=Demo -c user.email=demo@example.invalid commit -qm baseline
+@('def greet(name):', '    name = name.strip() or "Guest"', '    return "Hello, " + name') | Set-Content $file -Encoding ascii
+git -C $demo diff
+foreach ($t in '0.1','0.9') {
+    1..2 | ForEach-Object {
+        python main.py commit --repo $demo --provider codyssey --temperature $t --max-tokens 512
+    }
+}
+```
+
+`--repo $demo`는 Git 변경을 읽을 위치를 방금 만든 연습 저장소로 지정한다. 캡처처럼 변경을 만들어 둔 저장소의 루트에서 직접 실행한다면 이 옵션은 생략한다.
+
+**커밋 실험** — [0.1 화면](evidence/temperature-0.1.png)과 [0.9 화면](evidence/temperature-0.9.png)에서 제목 앞 `fix:` 유무와 마지막 불릿 표현이 달라졌다. 두 설정 모두 변경의 핵심인 공백 제거와 기본값을 유지했다. 각 설정에서 두 회의 초안이 일치했으나, 표본이 작아 다양성의 평균 차이를 추정하지 않았다. 최초 캡처는 저장 경로 오류로 기록이 불완전해 제외했고, [원문](evidence/temperature.txt)은 재실험 네 번의 전체 결과다.
+
 저장된 키가 없다면 두 명령 끝에 각각 `--prompt`를 붙인다. 실험에서는 변경 내용과 모델을 고정하고 아래 순서로 두 차례 반복했다. 각 요청은 코디세이 토큰을 사용한다.
 
 ```powershell
-python main.py pr --provider codyssey --max-tokens 32
-python main.py pr --provider codyssey --max-tokens 512
+python main.py pr --repo $demo --provider codyssey --max-tokens 32
+python main.py pr --repo $demo --provider codyssey --max-tokens 512
 ```
 
 | 상한 | 1차 | 2차 | 해석 |
@@ -60,7 +82,7 @@ python main.py pr --provider codyssey --max-tokens 512
 
 ### 1. temperature를 바꾸면 무엇이 달라지는가?
 
-낮추면 확률이 높은 표현에 선택이 집중되고 높이면 다양한 표현이 나올 가능성이 커진다. 커밋 제목처럼 일관성이 중요한 작업은 모델이 지원하는 낮은 값부터 비교한다. 낮은 값도 동일한 결과를 보장하지 않는다. 이번 실험은 토큰 상한에 집중해 temperature는 지정하지 않았다.
+낮추면 확률이 높은 표현에 선택이 집중되고 높이면 다양한 표현이 나올 가능성이 커진다. 커밋 제목처럼 일관성이 중요한 작업은 모델이 지원하는 낮은 값부터 비교한다. 낮은 값도 동일한 결과를 보장하지 않는다. PR 실험에서는 생략했고 커밋 실험에서는 0.1과 0.9를 비교했다.
 
 ### 2. max_tokens의 기준은 무엇인가?
 

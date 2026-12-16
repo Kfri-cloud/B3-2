@@ -2,6 +2,12 @@
 
 ## 최신 CLI 검증 결과
 
+2026-12-16에 Windows에서 `python -X utf8 -m unittest discover -s tests`를 실행해 **48개 테스트가 모두 통과**했다. PR 섹션 순서를 바꾸면 거절되는지, 코디세이 요청에서 temperature만 바뀌고 모델·입력·토큰 상한은 같은지도 검사했다. 자동 테스트의 응답은 모의 데이터다.
+
+실제 코디세이 호출은 [커밋·PR 및 토큰 상한 로그](evidence/runs.txt)와 [temperature 비교 4회](evidence/temperature.txt)에 별도로 기록했다. [평가 문답과 재현 절차](README.md)에서 실험 조건을 확인할 수 있다.
+
+## 2026-12-11 초기 CLI 검증 기록
+
 2026-12-11: **31개 테스트 모두 통과**. Python 3.14 / Windows에서 실행했습니다. Python 3.10 이상 호환 문법으로 작성했으나 별도 버전별 실행은 하지 않았습니다.
 
 명령: `python -m unittest discover -s tests -v`

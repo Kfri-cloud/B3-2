@@ -1,0 +1,35 @@
+> python main.py commit --provider codyssey --temperature 0.1 --max-tokens 512
+[INFO] API 호출 횟수: 1
+--- Commit Message ---
+greet 함수에서 입력값 공백 제거 및 기본값 처리
+
+- name 입력값의 앞뒤 공백을 제거하고 빈 문자열일 때 "Guest"를 기본값으로 설정
+- greet.py의 greet 함수 로직 개선
+[exit 0]
+
+> python main.py commit --provider codyssey --temperature 0.1 --max-tokens 512
+[INFO] API 호출 횟수: 1
+--- Commit Message ---
+greet 함수에서 입력값 공백 제거 및 기본값 처리
+
+- name 입력값의 앞뒤 공백을 제거하고 빈 문자열일 때 "Guest"를 기본값으로 설정
+- greet.py의 greet 함수 로직 개선
+[exit 0]
+
+> python main.py commit --provider codyssey --temperature 0.9 --max-tokens 512
+[INFO] API 호출 횟수: 1
+--- Commit Message ---
+fix: greet 함수에서 입력값 공백 제거 및 기본값 처리
+
+- name 입력값의 앞뒤 공백을 제거하고 빈 문자열일 때 "Guest" 기본값 적용
+- greet.py의 반환값 로직 개선
+[exit 0]
+
+> python main.py commit --provider codyssey --temperature 0.9 --max-tokens 512
+[INFO] API 호출 횟수: 1
+--- Commit Message ---
+fix: greet 함수에서 입력값 공백 제거 및 기본값 처리
+
+- name 입력값의 앞뒤 공백을 제거하고 빈 문자열일 때 "Guest" 기본값 적용
+- greet.py의 반환값 로직 개선
+[exit 0]

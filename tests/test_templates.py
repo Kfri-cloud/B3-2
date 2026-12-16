@@ -33,6 +33,10 @@ class OutputTests(unittest.TestCase):
         for section in ['Why', 'What', 'How to Test']:
             self.assertTrue(validate(self.pr.replace('## ' + section, '## Other'), 'pr'))
 
+    def test_wrong_section_order(self):
+        swapped = self.pr.replace('## Why', '## Temp').replace('## What', '## Why').replace('## Temp', '## What')
+        self.assertEqual(validate(swapped, 'pr'), ['Incorrect section order'])
+
     def test_empty_bullets(self):
         self.assertTrue(validate(self.pr.replace('- ', ''), 'pr'))
 
@@ -59,8 +63,10 @@ class OutputTests(unittest.TestCase):
         (ROOT / 'tmp').mkdir(exist_ok=True)
         with tempfile.TemporaryDirectory(dir=ROOT / 'tmp') as folder:
             def git(*args):
-                return subprocess.run(['git', *args], cwd=folder, check=True,
-                                      capture_output=True, encoding='utf-8').stdout
+                proc = subprocess.run(['git', *args], cwd=folder,
+                                      capture_output=True, encoding='utf-8')
+                self.assertEqual(proc.returncode, 0, proc.stderr)
+                return proc.stdout
             git('init', '-b', 'main')
             path = Path(folder) / 'greeting.py'
             path.write_text('def greet(name):\n    return f"안녕하세요, {name}님!"\n', encoding='utf-8')

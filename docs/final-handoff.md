@@ -2,7 +2,7 @@
 
 ## 1. 내 키와 작은 변경으로 실제 API 동작 확인
 
-현재 자동 테스트는 로컬 Git + 모의 API 기준입니다. 아래 순서가 아직 남은 실제 확인입니다.
+코디세이 실제 호출 결과는 [실험 기록](README.md)에 정리했습니다. 아래 순서는 기본 제공자인 OpenAI를 따로 확인할 때 사용합니다.
 
 1. 프로젝트에서 `python -m unittest discover -s tests -v`를 실행해 OK를 확인합니다.
 2. `git switch -c practice/live-check`로 연습 브랜치를 만듭니다.

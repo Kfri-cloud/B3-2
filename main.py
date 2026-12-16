@@ -1,5 +1,7 @@
-"""Git diff -> prompt files -> OpenAI Responses API -> validated draft."""
+"""Git diff -> prompt files -> provider API -> validated draft."""
 import argparse
+import getpass
+import warnings
 import json
 import math
 import os
@@ -11,10 +13,32 @@ import urllib.error
 import urllib.request
 
 from tools.validate_output import validate
+from tools import codyssey_key
 
 ROOT = Path(__file__).resolve().parent
 TEMPLATES = ROOT / 'output/prompt-template-pack'
 API_URL = 'https://api.openai.com/v1/responses'
+SCOPE_NOTICE = '- 범위 안내: 제공된 일부 diff만 반영한 초안입니다.'
+
+
+def format_commit(text, partial):
+    """Normalize presentation only. Leave ambiguous responses for validation."""
+    lines = [line.strip() for line in text.strip().splitlines()]
+    if len(lines) >= 2 and lines[-1] == '```' and lines[0] in ('```', '```text', '```markdown', '```md'):
+        lines = lines[1:-1]
+    lines = [line for line in lines if line]
+    header = '--- Commit Message ---'
+    if lines and lines[0] == header:
+        lines.pop(0)
+    elif not lines or not re.match(r'^(feat|fix|docs|refactor|test|chore)(\([^)]+\))?!?:\s+\S', lines[0]):
+        return text
+    if not lines:
+        return text
+    title = lines[0]
+    body = [re.sub(r'^[*•-]\s+', '- ', line) for line in lines[1:]]
+    if partial and body and not any(line.startswith('- 범위 안내:') for line in body):
+        body.append(SCOPE_NOTICE)
+    return '\n'.join([header, title, '', *body]).strip()
 
 
 class AppError(Exception):
@@ -91,6 +115,13 @@ def prepare_diff(diff, safe, max_files, max_lines):
 def build_payload(args, status, diff, partial, key):
     instructions = (TEMPLATES / 'instructions/common.md').read_text(encoding='utf-8')
     instructions += '\n\n' + (TEMPLATES / f'prompts/{args.mode}.md').read_text(encoding='utf-8')
+    if args.mode == 'commit':
+        instructions += ('\n\n커밋 모드에서는 Why와 테스트 정보가 없어도 해당 안내는 쓰지 않는다. '
+                         '첫 줄은 정확히 --- Commit Message ---, 둘째 줄은 72자 이내 제목, '
+                         '셋째 줄은 빈 줄, 이후 변경 요약은 각 줄을 "- "로 시작해 1~2줄만 쓴다. '
+                         '코드 펜스, 하위 불릿, 별도 설명은 쓰지 않는다.')
+        if partial:
+            instructions += '\n변경 요약 다음에 아래 한 줄을 그대로 추가한다.\n' + SCOPE_NOTICE
     source = {
         '생성 모드': args.mode,
         '변경 상태': '있음',
@@ -111,11 +142,41 @@ def build_payload(args, status, diff, partial, key):
         instructions = instructions.replace(key, '[REDACTED]')
     if len(data) > 120000:
         raise AppError('입력이 너무 큽니다. 변경을 나누거나 안전 모드를 사용하세요.')
-    payload = {'model': args.model, 'instructions': instructions, 'input': data,
-               'max_output_tokens': args.max_tokens, 'store': False}
+    payload = make_request_body(args.provider, args.model, data, args.max_tokens)
+    payload['instructions' if args.provider == 'openai' else 'system'] = instructions
     if args.temperature is not None:
         payload['temperature'] = args.temperature
     return payload
+
+
+PROVIDERS = ('openai', 'anthropic', 'codyssey')
+
+
+def api_key(provider, prompt=False):
+    if prompt:
+        try:
+            with warnings.catch_warnings():
+                warnings.simplefilter('error', getpass.GetPassWarning)
+                return getpass.getpass(f'{provider} API key: ').strip()
+        except (EOFError, KeyboardInterrupt, getpass.GetPassWarning) as exc:
+            raise AppError('숨김 입력을 완료하지 못했습니다. 대화형 터미널에서 실행하세요.') from exc
+    if provider == 'codyssey':
+        try:
+            return os.getenv('CODYSSEY_API_KEY') or codyssey_key.load()
+        except (OSError, UnicodeError) as exc:
+            raise AppError('Windows 자격 증명을 읽지 못했습니다. --prompt로 직접 입력하세요.') from exc
+    if provider == 'anthropic':
+        return os.getenv('ANTHROPIC_API_KEY') or ''
+    return os.getenv('OPENAI_API_KEY') or os.getenv('AI_API_KEY') or ''
+
+
+def make_request_body(provider, model, text, limit):
+    if provider in ('anthropic', 'codyssey'):
+        default = 'claude-haiku-4' if provider == 'codyssey' else 'claude-haiku-4-5'
+        return {'model': model or default, 'max_tokens': limit,
+                'messages': [{'role': 'user', 'content': text}]}
+    return {'model': model or 'gpt-4.1-mini', 'input': text,
+            'max_output_tokens': limit, 'store': False}
 
 
 class NoRedirect(urllib.request.HTTPRedirectHandler):
@@ -123,10 +184,57 @@ class NoRedirect(urllib.request.HTTPRedirectHandler):
         raise AppError('API 리디렉션을 차단했습니다. 공식 API 주소를 확인하세요.')
 
 
-def call_api(payload, key, timeout):
-    request = urllib.request.Request(API_URL, data=json.dumps(payload).encode('utf-8'),
-                                     headers={'Authorization': 'Bearer ' + key,
-                                              'Content-Type': 'application/json'}, method='POST')
+def anthropic_bad_request(response, key, diagnostic):
+    fallback = 'Anthropic 요청 거부. 모델명, 요청 설정 및 API 크레딧을 확인하세요.'
+    try:
+        body = json.loads(response.read(16384))
+    except (OSError, ValueError):
+        return 'JSON 오류 응답을 읽지 못했습니다. 네트워크나 프록시 설정을 확인하세요.'
+    error = body.get('error') if isinstance(body, dict) else None
+    if not isinstance(error, dict) or not isinstance(error.get('message'), str):
+        return 'Anthropic 표준 오류 형식이 아닙니다. 네트워크나 프록시 설정을 확인하세요.'
+    message = error['message']
+    if 'credit balance is too low' in message.lower():
+        return 'Anthropic API 크레딧 잔액이 부족합니다.'
+    if any(term in message.lower() for term in ('spend limit', 'usage limit', 'spending limit')):
+        return 'Anthropic 조직 또는 워크스페이스의 API 사용 한도에 도달했습니다.'
+    # Only the fixed probe may display details. Draft requests can contain private diffs.
+    if not diagnostic:
+        return fallback
+    detail = mask(f"{error.get('type', 'error')} - {message}", key)
+    detail = ''.join(c if c.isprintable() else ' ' for c in detail)
+    return '서버 진단: ' + re.sub(r'sk-ant-[\w-]*', '[REDACTED]', detail)[:400]
+
+
+def validate_anthropic_key(key):
+    if len(key) < 2:
+        reason = '입력된 문자가 2개 미만입니다. 키 전체를 다시 복사하세요.'
+    elif '*' in key or '•' in key or '…' in key:
+        reason = '가려진 키로 보입니다. 발급 시 저장한 원본 키를 사용하세요.'
+    elif '"' in key or "'" in key:
+        reason = '따옴표가 포함되어 있습니다. 키만 복사하세요.'
+    elif any(c.isspace() for c in key):
+        reason = '공백 또는 줄바꿈이 포함되어 있습니다.'
+    elif not key.isascii() or not key.isprintable():
+        reason = '특수 문자 또는 제어 문자가 포함되어 있습니다. 터미널에서 우클릭으로 붙여넣어 보세요.'
+    else:
+        return
+    raise AppError('API 키 입력 오류. ' + reason)
+
+
+def call_api(payload, key, timeout, *, diagnostic=False, provider=None):
+    anthropic = 'messages' in payload
+    if anthropic:
+        validate_anthropic_key(key)
+    url = 'https://api.anthropic.com/v1/messages' if anthropic else API_URL
+    headers = ({'x-api-key': key, 'anthropic-version': '2023-06-01'} if anthropic
+               else {'Authorization': 'Bearer ' + key})
+    if provider == 'codyssey':
+        url = 'https://copa.codyssey.kr/v1/messages'
+        headers = {'Authorization': 'Bearer ' + key, 'anthropic-version': '2023-06-01'}
+    headers['Content-Type'] = 'application/json'
+    request = urllib.request.Request(url, data=json.dumps(payload).encode('utf-8'),
+                                     headers=headers, method='POST')
     try:
         opener = urllib.request.build_opener(NoRedirect())
         with opener.open(request, timeout=timeout) as response:
@@ -140,12 +248,32 @@ def call_api(payload, key, timeout):
                     403: '모델 또는 프로젝트 접근 권한이 없습니다.',
                     404: '모델을 찾을 수 없습니다. --model을 확인하세요.',
                     429: '요청 한도 또는 API 사용 잔액을 확인하세요.'}
+        if anthropic:
+            messages[402] = 'Anthropic API 결제 정보를 확인하세요.'
+            messages[429] = 'Anthropic 요청 한도를 초과했습니다. 잠시 후 다시 시도하세요.'
+            messages[529] = 'Anthropic 서버가 혼잡합니다. 잠시 후 다시 시도하세요.'
+            if exc.code == 400:
+                messages[400] = anthropic_bad_request(exc, key, diagnostic)
+        if provider == 'codyssey':
+            messages[401] = '코디세이 콘솔에서 활성 상태인 Anthropic 호환 키를 확인하세요.'
+            messages[402] = '코디세이 콘솔의 잔여 토큰과 사용 한도를 확인하세요.'
+            messages[403] = '코디세이 키의 모델 접근 권한을 확인하세요.'
         exc.close()
         raise AppError(f'HTTP {exc.code}: ' + messages.get(exc.code, 'API 서버 오류. 나중에 다시 시도하세요.')) from exc
     except (urllib.error.URLError, TimeoutError, OSError) as exc:
         raise AppError('네트워크 연결 또는 요청 시간 초과 오류입니다.') from exc
     except (ValueError, UnicodeError) as exc:
         raise AppError('API 응답을 JSON으로 읽을 수 없습니다.') from exc
+    if anthropic:
+        if (not isinstance(data, dict) or data.get('stop_reason') != 'end_turn'
+                or not isinstance(data.get('content'), list)):
+            raise AppError('Anthropic 응답이 완료되지 않았습니다. 토큰 한도를 확인하세요.')
+        text = '\n'.join(block['text'] for block in data['content']
+                         if isinstance(block, dict) and block.get('type') == 'text'
+                         and isinstance(block.get('text'), str)).strip()
+        if not text:
+            raise AppError('Anthropic 응답에 생성된 텍스트가 없습니다.')
+        return text
     if not isinstance(data, dict) or data.get('status') != 'completed':
         raise AppError('API 응답이 완료되지 않았습니다. 토큰 한도 또는 제공자 상태를 확인하세요.')
     chunks = []
@@ -168,7 +296,9 @@ def parser():
     p.add_argument('mode', choices=['commit', 'pr'])
     p.add_argument('--repo', type=Path, default=Path.cwd())
     p.add_argument('--staged', action='store_true', help='git diff --cached 사용')
-    p.add_argument('--model', default='gpt-4.1-mini')
+    p.add_argument('--provider', choices=PROVIDERS, default='openai')
+    p.add_argument('--prompt', action='store_true', help='API 키를 숨김 입력합니다.')
+    p.add_argument('--model')
     p.add_argument('--temperature', type=float, default=None, help='생략 시 API 기본값 사용; 모델 지원 여부 확인')
     p.add_argument('--max-tokens', type=int, default=1500)
     p.add_argument('--timeout', type=int, default=60)
@@ -197,7 +327,7 @@ def run(argv=None):
             raise AppError('선택한 범위에 diff가 없습니다. staged는 --staged를 사용하세요. 새 파일은 검토 후 git add가 필요합니다.')
         if any(line.startswith('??') for line in status.splitlines()):
             print('[INFO] 미추적 파일의 내용은 포함하지 않습니다.', file=sys.stderr)
-        key = os.getenv('OPENAI_API_KEY') or os.getenv('AI_API_KEY') or ''
+        key = api_key(args.provider, args.prompt and not args.dry_run)
         clean, partial = prepare_diff(diff, args.safe_mode, args.max_files, args.max_lines)
         if not clean.strip():
             raise AppError('안전 처리 후 전송할 diff가 없습니다.')
@@ -211,22 +341,29 @@ def run(argv=None):
             print(json.dumps(payload, ensure_ascii=False, indent=2))
             return 0
         if not key:
-            raise AppError('OPENAI_API_KEY 또는 AI_API_KEY 환경변수가 설정되지 않았습니다.')
-        original = payload['instructions']
+            if args.provider == 'codyssey':
+                raise AppError('python tools/check_api.py --provider codyssey --save-key 로 키를 등록하거나 --prompt를 사용하세요.')
+            name = 'ANTHROPIC_API_KEY' if args.provider == 'anthropic' else 'OPENAI_API_KEY 또는 AI_API_KEY'
+            raise AppError(f'{name} 환경변수가 설정되지 않았습니다.')
+        field = 'instructions' if args.provider == 'openai' else 'system'
+        original = payload[field]
         for attempt in range(2):
             calls += 1
-            result = call_api(payload, key, args.timeout)
+            result = call_api(payload, key, args.timeout, provider=args.provider)
             result = mask(result, key) if args.safe_mode else result.replace(key, '[REDACTED]')
+            if args.mode == 'commit':
+                result = format_commit(result, partial)
             errors = validate(result, args.mode)
-            if partial and '범위 안내: 제공된 일부 diff만 반영한 초안입니다.' not in result:
-                errors.append('Include the required partial-diff scope notice')
+            if partial and SCOPE_NOTICE not in result.splitlines():
+                errors.append('일부 diff 범위 안내 누락. 필요한 줄은 ' + SCOPE_NOTICE)
             if not errors:
                 print(result)
                 return 0
+            print(f'[INFO] {attempt + 1}차 검증 오류: ' + ' / '.join(errors), file=sys.stderr)
             if attempt == 0:
                 print('[INFO] 출력 형식 검증 실패. 한 번 재생성합니다.', file=sys.stderr)
-                payload['instructions'] = original + '\n직전 형식 오류를 피해서 새 초안을 작성하세요: ' + '; '.join(errors)
-        raise AppError('두 번의 생성 결과가 출력 규칙을 충족하지 못했습니다. 프롬프트와 토큰 한도를 확인하세요.')
+                payload[field] = original + '\n직전 형식 오류를 피해서 새 초안을 작성하세요: ' + '; '.join(errors)
+        raise AppError('두 번 모두 형식 검증에 실패해 초안을 출력하지 않았습니다.')
     except (AppError, OSError, UnicodeError) as exc:
         message = str(exc) if isinstance(exc, AppError) else '파일 읽기 또는 문자 처리 오류. 경로와 UTF-8 인코딩을 확인하세요.'
         print('[ERROR] ' + message, file=sys.stderr)
