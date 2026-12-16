@@ -1,6 +1,18 @@
 ﻿# B3-2: Git 변경 설명 도우미
 
-Python CLI가 Git 변경을 수집하고 파일로 관리하는 프롬프트를 OpenAI Responses API 또는 Anthropic Messages API에 전달해 커밋 메시지 또는 PR 초안을 출력합니다. 형식 실패 시 한 번만 재생성합니다. 실제 commit, push, PR 등록은 하지 않습니다.
+이 Python 도구는 Git 변경을 읽고 AI에 요청해 커밋 메시지와 PR 초안을 터미널에 출력합니다. 형식 검사를 통과하지 못하면 한 번 더 요청합니다. 작성자가 결과를 검토한 뒤 Git으로 커밋과 푸시를 진행하고 GitHub에서 PR을 엽니다.
+
+## 평가용 키로 실시간 시연하기
+
+프로젝트 루트에서 다음 명령을 실행하고 안내가 나오면 코디세이 평가용 키를 한 번 입력합니다.
+
+```powershell
+python output/evaluation/demo.py
+```
+
+임시 Git 저장소에서 인사 함수의 동작을 확인한 뒤 실제 코디세이 API로 커밋 메시지와 PR 초안을 차례로 생성합니다. 입력한 키는 저장하지 않습니다. 보통 2회, 형식 재시도를 포함하면 최대 4회 호출합니다. 토큰 없이 연습하려면 명령 끝에 `offline`을 붙입니다.
+
+[발표 PDF](output/evaluation/B3-2.pdf) · [발표 메모](output/evaluation/발표메모.md) · [시연 코드](output/evaluation/demo.py)
 
 ## 실행 옵션을 바꾸면 초안이 어떻게 달라질까?
 
